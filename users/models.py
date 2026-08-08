@@ -3,14 +3,13 @@ from django.contrib.auth.models import AbstractUser
 
 class User(AbstractUser):
     class Role(models.TextChoices):
-        DEVELOPER = 'developer', 'Разработчик'
-        MANAGER = 'manager', 'Менеджер',
+        USER = 'user', 'Пользователь',
         ADMIN = 'admin', 'Админ'
 
     role = models.CharField(
         max_length = 20,
         choices=Role.choices,
-        default=Role.DEVELOPER,
+        default=Role.USER,
         verbose_name='Role'
     )
 

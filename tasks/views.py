@@ -1,6 +1,9 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
+from users.models import User
+from projects.models import ProjectMember
 from .models import Task, Comment
 from .serializers import TaskSerializer, TaskCreateSerializer
 from projects.permissions import IsProjectMember, IsProjectOwnerOrAdmin
@@ -10,24 +13,29 @@ class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated, IsProjectMember]
 
+    # Разрешённые переходы статусов
+    ALLOWED_TRANSITIONS = {
+        'new': ['in_progress'],
+        'in_progress': ['review', 'new'],
+        'review': ['done', 'in_progress'],
+        'done': [],
+    }
+
     def get_permissions(self):
         if self.action in ('update', 'partial_update', 'destroy'):
             return [permissions.IsAuthenticated(), IsProjectOwnerOrAdmin()]
+        if self.action in ('assign', 'change_status'):
+            return [permissions.IsAuthenticated(), IsProjectMember()]
         return [permissions.IsAuthenticated(), IsProjectMember()]
 
     def get_queryset(self):
         queryset = Task.objects.select_related('project', 'assignee')
 
-        # Глобальный админ видит все задачи
-        if self.request.user.role == 'admin':
-            pass
-        else:
-            # Остальные — только задачи из проектов, где они участники
+        if self.request.user.role != 'admin':
             queryset = queryset.filter(
                 project__members__user=self.request.user
             )
 
-        # Фильтры
         project_id = self.request.query_params.get('project_id')
         status_filter = self.request.query_params.get('status')
         priority_filter = self.request.query_params.get('priority')
@@ -51,3 +59,82 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save()
+
+    @action(detail=True, methods=['post'])
+    def assign(self, request, pk=None):
+        """Назначить исполнителя на задачу"""
+        task = self.get_object()
+        user_id = request.data.get('user_id')
+
+        if not user_id:
+            return Response(
+                {'detail': 'Укажите user_id'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        user = get_object_or_404(User, id=user_id)
+
+        # Проверяем, что юзер — участник проекта
+        if not ProjectMember.objects.filter(
+            project=task.project,
+            user=user
+        ).exists():
+            return Response(
+                {'detail': 'Пользователь не является участником проекта'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        task.assignee = user
+        task.save()
+        serializer = TaskSerializer(task)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def change_status(self, request, pk=None):
+        """Изменить статус задачи с валидацией переходов"""
+        task = self.get_object()
+        new_status = request.data.get('status')
+
+        if not new_status:
+            return Response(
+                {'detail': 'Укажите status'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if new_status not in dict(Task.Status.choices):
+            return Response(
+                {'detail': f'Неверный статус. Доступны: {", ".join(dict(Task.Status.choices).keys())}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        allowed = self.ALLOWED_TRANSITIONS.get(task.status, [])
+        if new_status not in allowed:
+            return Response(
+                {
+                    'detail': f'Нельзя перевести задачу из "{task.get_status_display()}" в "{dict(Task.Status.choices)[new_status]}"',
+                    'allowed_transitions': allowed
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        task.status = new_status
+        task.save()
+        serializer = TaskSerializer(task)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def my(self, request):
+        """Мои задачи (где я исполнитель)"""
+        queryset = self.get_queryset().filter(assignee=request.user)
+
+        status_filter = request.query_params.get('status')
+        if status_filter:
+            queryset = queryset.filter(status=status_filter)
+
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = TaskSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = TaskSerializer(queryset, many=True)
+        return Response(serializer.data)

@@ -2,6 +2,15 @@ from rest_framework import serializers
 from .models import Task, Comment
 
 
+class CommentSerializer(serializers.ModelSerializer):
+    author_username = serializers.CharField(source='author.username', read_only=True)
+
+    class Meta:
+        model = Comment
+        fields = ('id', 'task', 'author', 'author_username', 'text', 'created_at')
+        read_only_fields = ('id', 'author', 'created_at')
+
+
 class TaskSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='project.name', read_only=True)
     assignee_username = serializers.CharField(source='assignee.username', read_only=True)

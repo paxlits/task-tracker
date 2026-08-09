@@ -5,7 +5,7 @@ from django.shortcuts import get_object_or_404
 from users.models import User
 from projects.models import ProjectMember
 from .models import Task, Comment
-from .serializers import TaskSerializer, TaskCreateSerializer
+from .serializers import TaskSerializer, TaskCreateSerializer, CommentSerializer
 from projects.permissions import IsProjectMember, IsProjectOwnerOrAdmin
 
 
@@ -13,7 +13,6 @@ class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated, IsProjectMember]
 
-    # Разрешённые переходы статусов
     ALLOWED_TRANSITIONS = {
         'new': ['in_progress'],
         'in_progress': ['review', 'new'],
@@ -24,8 +23,6 @@ class TaskViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ('update', 'partial_update', 'destroy'):
             return [permissions.IsAuthenticated(), IsProjectOwnerOrAdmin()]
-        if self.action in ('assign', 'change_status'):
-            return [permissions.IsAuthenticated(), IsProjectMember()]
         return [permissions.IsAuthenticated(), IsProjectMember()]
 
     def get_queryset(self):
@@ -62,7 +59,6 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def assign(self, request, pk=None):
-        """Назначить исполнителя на задачу"""
         task = self.get_object()
         user_id = request.data.get('user_id')
 
@@ -74,7 +70,6 @@ class TaskViewSet(viewsets.ModelViewSet):
 
         user = get_object_or_404(User, id=user_id)
 
-        # Проверяем, что юзер — участник проекта
         if not ProjectMember.objects.filter(
             project=task.project,
             user=user
@@ -91,7 +86,6 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def change_status(self, request, pk=None):
-        """Изменить статус задачи с валидацией переходов"""
         task = self.get_object()
         new_status = request.data.get('status')
 
@@ -124,7 +118,6 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def my(self, request):
-        """Мои задачи (где я исполнитель)"""
         queryset = self.get_queryset().filter(assignee=request.user)
 
         status_filter = request.query_params.get('status')
@@ -138,3 +131,31 @@ class TaskViewSet(viewsets.ModelViewSet):
 
         serializer = TaskSerializer(queryset, many=True)
         return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def comments(self, request, pk=None):
+        """Список комментариев задачи"""
+        task = self.get_object()
+        task_comments = task.comments.select_related('author').all()
+        serializer = CommentSerializer(task_comments, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def add_comment(self, request, pk=None):
+        """Добавить комментарий к задаче"""
+        task = self.get_object()
+        text = request.data.get('text')
+
+        if not text:
+            return Response(
+                {'detail': 'Укажите текст комментария'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        comment = Comment.objects.create(
+            task=task,
+            author=request.user,
+            text=text
+        )
+        serializer = CommentSerializer(comment)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)

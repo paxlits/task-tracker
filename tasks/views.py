@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
 from users.models import User
+from tasks.tasks import send_task_notification
 from projects.models import ProjectMember
 from .models import Task, Comment
 from .serializers import TaskSerializer, TaskCreateSerializer, CommentSerializer
@@ -81,6 +82,11 @@ class TaskViewSet(viewsets.ModelViewSet):
 
         task.assignee = user
         task.save()
+        send_task_notification.delay(
+            user_email=user.email,
+            task_title=task.title,
+            action='вы назначены исполнителем'
+        )
         serializer = TaskSerializer(task)
         return Response(serializer.data)
 
